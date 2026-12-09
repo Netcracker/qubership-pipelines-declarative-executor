@@ -1,22 +1,54 @@
 name: Rebuild Release Image
-run-name: ${{ github.repository }} Rebuild image ${{ inputs.tag }}
+run-name: ${{ github.repository }} Rebuild image (${{ inputs.tag || 'latest release' }})
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to rebuild and overwrite (e.g. v2.2.3)"
-        required: true
+        description: "Release tag to rebuild and overwrite (e.g. v2.2.3). Leave empty to rebuild the latest GitHub release."
+        required: false
         type: string
+  schedule:
+    - cron: "0 2 * * 0" # every Sunday at 02:00 UTC
 
 permissions: {}
 
 concurrency:
-  group: rebuild-image-${{ inputs.tag }}
+  group: rebuild-image
   cancel-in-progress: false
 
 jobs:
+  resolve-tag:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve tag
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(gh api "repos/$REPO/releases/latest" --jq '.tag_name // empty')
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error::No tag supplied and the latest release lookup returned nothing."
+            exit 1
+          fi
+          echo "Rebuilding tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   rebuild-image:
+    needs: [resolve-tag]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -26,7 +58,7 @@ jobs:
     - name: Checkout release tag
       uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       with:
-        ref: ${{ inputs.tag }}
+        ref: ${{ needs.resolve-tag.outputs.tag }}
         persist-credentials: false
 
     - name: Set up Python
@@ -43,7 +75,7 @@ jobs:
         checkout: false
         custom-image-name: qubership-pipelines-declarative-executor
         platforms: linux/amd64
-        tags: latest,${{ inputs.tag }}
+        tags: latest,${{ needs.resolve-tag.outputs.tag }}
         dry-run: false
         download-artifact: false
       env:
